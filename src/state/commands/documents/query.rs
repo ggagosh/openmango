@@ -3,7 +3,7 @@ use mongodb::bson::{Bson, Document, doc};
 
 use crate::bson::{DocumentKey, doc_root_id, format_relaxed_json_compact};
 use crate::connection::FindDocumentsOptions;
-use crate::connection::ops::documents::find_documents_page_async;
+use crate::connection::ops::documents::{DocumentPage, find_documents_page_async};
 use crate::state::{
     AppEvent, AppState, DocumentQuery, QueryContent, QueryDefinition, SessionData, SessionDocument,
     SessionKey, StatusMessage,
@@ -29,7 +29,9 @@ fn record_document_query_success(
     data: &mut SessionData,
     request_id: u64,
     documents: Vec<Document>,
-    total: u64,
+    filter: Option<Document>,
+    total: Option<u64>,
+    counting: bool,
 ) -> bool {
     if data.request_id != request_id {
         return false;
@@ -45,10 +47,31 @@ fn record_document_query_success(
     data.index_by_key =
         items.iter().enumerate().map(|(index, item)| (item.key.clone(), index)).collect();
     data.items = items;
-    data.total = total;
     data.loaded = true;
     data.is_loading = false;
     data.query_error = None;
+    if !counting {
+        return record_document_total(data, request_id, filter, total);
+    }
+    // The token stays, so the next query or closing the tab stops the count. Paging through the
+    // same query keeps its last total on screen meanwhile.
+    if data.total_filter != filter {
+        data.total = None;
+    }
+    true
+}
+
+fn record_document_total(
+    data: &mut SessionData,
+    request_id: u64,
+    filter: Option<Document>,
+    total: Option<u64>,
+) -> bool {
+    if data.request_id != request_id {
+        return false;
+    }
+    data.total = total;
+    data.total_filter = filter;
     data.query_cancellation = None;
     true
 }
@@ -210,6 +233,7 @@ impl AppCommands {
         let task = runtime.spawn({
             let database_for_task = database.clone();
             let collection_for_task = collection.clone();
+            let filter = filter.clone();
             async move {
                 let started = std::time::Instant::now();
                 let result = find_documents_page_async(
@@ -236,7 +260,7 @@ impl AppCommands {
             let state = state.clone();
             let session_key = session_key.clone();
             async move |cx: &mut gpui_kit::AsyncApp| {
-                let (result, elapsed): (Result<(Vec<Document>, u64), crate::error::Error>, _) =
+                let (mut result, elapsed): (Result<DocumentPage, crate::error::Error>, _) =
                     match task.await {
                         Ok(outcome) => outcome,
                         Err(error) => (
@@ -247,8 +271,11 @@ impl AppCommands {
                         ),
                     };
 
+                let counting = result.as_mut().ok().and_then(|page| page.counting.take());
+                let is_counting = counting.is_some();
+
                 cx.update(|cx| match result {
-                    Ok((documents, total)) => {
+                    Ok(DocumentPage { documents, total, .. }) => {
                         let shown = documents.len();
                         state.update(cx, |state, cx| {
                             let Some(session) = state.session_mut(&session_key) else {
@@ -258,7 +285,9 @@ impl AppCommands {
                                 &mut session.data,
                                 request_id,
                                 documents,
+                                filter.clone(),
                                 total,
+                                is_counting,
                             ) {
                                 return;
                             }
@@ -313,6 +342,24 @@ impl AppCommands {
                         log::error!("Failed to load documents: {}", error);
                     }
                 });
+
+                if let Some(counting) = counting {
+                    let total = counting.await;
+                    cx.update(|cx| {
+                        state.update(cx, |state, cx| {
+                            if let Some(session) = state.session_mut(&session_key)
+                                && record_document_total(
+                                    &mut session.data,
+                                    request_id,
+                                    filter,
+                                    total,
+                                )
+                            {
+                                cx.notify();
+                            }
+                        })
+                    });
+                }
             }
         })
         .detach();
@@ -350,7 +397,7 @@ mod tests {
             key: DocumentKey::from_document(&document, 0),
             doc: document.clone(),
         }];
-        data.total = 1;
+        data.total = Some(1);
         data.loaded = true;
         data.is_loading = true;
         data.request_id = 7;
@@ -362,7 +409,7 @@ mod tests {
 
         assert_eq!(data.items.len(), 1);
         assert_eq!(data.items[0].doc, document);
-        assert_eq!(data.total, 1);
+        assert_eq!(data.total, Some(1));
         assert!(data.loaded);
         assert!(!data.is_loading);
         assert_eq!(data.query_error, Some(report));
@@ -379,16 +426,23 @@ mod tests {
             key: DocumentKey::from_document(&current_document, 0),
             doc: current_document.clone(),
         }];
-        data.total = 1;
+        data.total = Some(1);
         data.is_loading = true;
         data.request_id = 9;
         data.query_cancellation = Some(current.clone());
 
-        assert!(!record_document_query_success(&mut data, 8, vec![stale_document], 99));
+        assert!(!record_document_query_success(
+            &mut data,
+            8,
+            vec![stale_document],
+            None,
+            Some(99),
+            false
+        ));
 
         assert_eq!(data.items.len(), 1);
         assert_eq!(data.items[0].doc, current_document);
-        assert_eq!(data.total, 1);
+        assert_eq!(data.total, Some(1));
         assert!(data.is_loading);
         assert!(!current.is_cancelled());
         assert!(data.query_cancellation.is_some());
@@ -398,7 +452,7 @@ mod tests {
     fn stale_query_failure_cannot_replace_current_state() {
         let current = crate::connection::types::CancellationToken::new();
         let mut data = SessionData::default();
-        data.total = 3;
+        data.total = Some(3);
         data.is_loading = true;
         data.request_id = 9;
         data.query_cancellation = Some(current.clone());
@@ -409,10 +463,37 @@ mod tests {
             crate::error::ErrorReport::new("", "stale failure"),
         ));
 
-        assert_eq!(data.total, 3);
+        assert_eq!(data.total, Some(3));
         assert!(data.is_loading);
         assert!(data.query_error.is_none());
         assert!(!current.is_cancelled());
         assert!(data.query_cancellation.is_some());
+    }
+
+    #[test]
+    fn a_slow_count_keeps_the_total_only_for_the_same_filter() {
+        let paid = Some(doc! { "status": "paid" });
+        let token = crate::connection::types::CancellationToken::new();
+        let mut data = SessionData::default();
+        data.request_id = 1;
+        assert!(record_document_query_success(&mut data, 1, vec![], None, Some(500), false));
+
+        // The next page of the same query, still counting: the old total stays, and so does the
+        // token that can stop the count.
+        begin_document_query(&mut data, 2, token.clone());
+        assert!(record_document_query_success(&mut data, 2, vec![], None, None, true));
+        assert_eq!(data.total, Some(500));
+        assert!(!data.is_loading);
+        assert!(data.query_cancellation.is_some());
+
+        // Another filter stops that count, and its own total is unknown until it is counted.
+        begin_document_query(&mut data, 3, crate::connection::types::CancellationToken::new());
+        assert!(token.is_cancelled());
+        assert!(record_document_query_success(&mut data, 3, vec![], paid.clone(), None, true));
+        assert_eq!(data.total, None);
+        assert!(!record_document_total(&mut data, 2, None, Some(501)), "a stale count is ignored");
+        assert!(record_document_total(&mut data, 3, paid, Some(42)));
+        assert_eq!(data.total, Some(42));
+        assert!(data.query_cancellation.is_none());
     }
 }

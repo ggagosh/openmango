@@ -21,6 +21,7 @@ Each release opens with `### Highlights`: at most five `- **Title.** One sentenc
 - The hover card on document and array cells is laid out like the JSON view instead of one long line
 
 ### Fixed
+- Opening a collection with tens of millions of documents no longer times out. Documents appear as soon as they are read, without waiting for the total; when counting a filter's matches takes too long, the page shows without one and Previous and Next still work
 - The table view no longer shows columns from the previously opened collection
 - The Stage change button in the Edit value / type dialog no longer clips
 

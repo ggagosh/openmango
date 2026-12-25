@@ -23,6 +23,7 @@ use crate::state::app_state::PipelineState;
 use crate::state::{AppCommands, AppState, DocumentViewMode, SessionDocument, SessionKey};
 use crate::theme::spacing;
 use crate::views::CollectionView;
+use crate::views::documents::pagination::page_steps;
 use crate::views::documents::tree::lazy_row::{compute_row_meta, render_lazy_readonly_row};
 use crate::views::documents::tree::lazy_tree::{build_visible_rows, collect_all_expandable_nodes};
 use crate::views::documents::{aggregation_write_impact, request_run_aggregation};
@@ -456,33 +457,7 @@ fn render_results_footer(
         }
         // Without counts the total is unknown, so only step one page at a time.
         None => {
-            let previous = go_to_page.clone();
-            let next = go_to_page;
-            div()
-                .flex()
-                .items_center()
-                .gap(spacing::xs())
-                .child(
-                    Button::new("agg-prev-page")
-                        .ghost()
-                        .xsmall()
-                        .icon(Icon::new(IconName::ChevronLeft))
-                        .accessibility_label("Previous page")
-                        .disabled(disabled || page == 0)
-                        .on_click(move |_, window, cx| {
-                            previous(page.saturating_sub(1), window, cx)
-                        }),
-                )
-                .child(
-                    Button::new("agg-next-page")
-                        .ghost()
-                        .xsmall()
-                        .icon(Icon::new(IconName::ChevronRight))
-                        .accessibility_label("Next page")
-                        .disabled(disabled || (results_len as i64) < per_page)
-                        .on_click(move |_, window, cx| next(page + 1, window, cx)),
-                )
-                .into_any_element()
+            page_steps("agg-page-steps", page, disabled, results_len as i64 >= per_page, go_to_page)
         }
     };
 

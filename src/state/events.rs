@@ -35,8 +35,8 @@ pub enum AppEvent {
         session: SessionKey,
         /// Documents on the loaded page.
         shown: usize,
-        /// Documents matching the query.
-        total: u64,
+        /// Documents matching the query, when that is known.
+        total: Option<u64>,
         elapsed: std::time::Duration,
     },
     DocumentsLoadFailed {

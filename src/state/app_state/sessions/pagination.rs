@@ -6,8 +6,10 @@ use crate::state::app_state::types::SessionKey;
 impl AppState {
     pub fn set_document_page(&mut self, session_key: &SessionKey, page: u64) {
         if let Some(session) = self.session_mut(session_key) {
-            let pages = session.data.total.div_ceil(session.data.per_page.max(1) as u64).max(1);
-            session.data.page = page.min(pages - 1);
+            let per_page = session.data.per_page.max(1) as u64;
+            // Without a total any page may exist.
+            let last = session.data.total.map(|total| total.div_ceil(per_page).max(1) - 1);
+            session.data.page = last.map_or(page, |last| page.min(last));
         }
     }
 
@@ -52,10 +54,13 @@ mod tests {
         assert!(!state.prev_page(&session_key));
         assert!(state.next_page(&session_key, 2));
         assert!(state.prev_page(&session_key));
-        state.session_mut(&session_key).unwrap().data.total = 101;
+        state.session_mut(&session_key).unwrap().data.total = Some(101);
         state.set_per_page(&session_key, 25);
         state.set_document_page(&session_key, 200);
         assert_eq!(state.session_data(&session_key).unwrap().page, 4);
+        state.session_mut(&session_key).unwrap().data.total = None;
+        state.set_document_page(&session_key, 200);
+        assert_eq!(state.session_data(&session_key).unwrap().page, 200);
         state.set_per_page(&session_key, 0);
         assert_eq!(state.session_data(&session_key).unwrap().per_page, 1);
         assert_eq!(state.session_data(&session_key).unwrap().page, 0);

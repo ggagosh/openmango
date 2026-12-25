@@ -23,9 +23,9 @@ impl CollectionView {
     pub(in crate::views::documents) fn render_documents_subview(
         &mut self,
         document_count: usize,
-        total: u64,
+        total: Option<u64>,
         display_page: u64,
-        total_pages: u64,
+        total_pages: Option<u64>,
         per_page: i64,
         range_start: u64,
         range_end: u64,

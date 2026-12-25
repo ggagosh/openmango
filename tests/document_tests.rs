@@ -75,7 +75,10 @@ async fn test_find_documents_sends_configured_max_time_to_server() {
     let database = mongo.db_name("test_db");
     let db = mongo.client.database(&database);
     db.run_command(doc! { "profile": 2 }).await.expect("Failed to enable profiler");
-    db.collection::<Document>("profiled_query").insert_one(doc! { "value": 1 }).await.unwrap();
+    db.collection::<Document>("profiled_query")
+        .insert_many([doc! { "value": 1 }, doc! { "value": 2 }])
+        .await
+        .unwrap();
     let client = mongo.client.clone();
     let query_database = database.clone();
 
@@ -89,7 +92,8 @@ async fn test_find_documents_sends_configured_max_time_to_server() {
                 sort: None,
                 projection: None,
                 skip: 0,
-                limit: 50,
+                // A full page: a shorter one already says how many documents there are.
+                limit: 1,
                 max_time: Duration::from_millis(12_345),
                 cancellation: CancellationToken::new(),
             },
@@ -109,15 +113,93 @@ async fn test_find_documents_sends_configured_max_time_to_server() {
         .expect("Find profile lookup failed");
     assert!(profiled_find.is_some(), "find command did not receive configured maxTimeMS");
 
-    // The driver implements count_documents with an aggregate command on modern MongoDB.
+    // Without a filter the total comes from metadata: a `count` command that scans nothing,
+    // never the aggregate behind count_documents, which reads the whole collection.
     let profiled_count = profile
         .find_one(doc! {
-            "command.aggregate": "profiled_query",
+            "command.count": "profiled_query",
             "command.maxTimeMS": 12_345_i64,
         })
         .await
         .expect("Count profile lookup failed");
     assert!(profiled_count.is_some(), "count command did not receive configured maxTimeMS");
+    let exact_count = profile
+        .find_one(doc! { "command.aggregate": "profiled_query" })
+        .await
+        .expect("Aggregate profile lookup failed");
+    assert!(exact_count.is_none(), "an unfiltered page must not run an exact count");
+}
+
+#[tokio::test]
+async fn test_find_documents_totals_with_and_without_a_filter() {
+    let mongo = MongoTestContainer::start().await;
+    let collection = mongo.collection::<Document>("test_db", "totals");
+    collection.insert_many((0..7).map(|n| doc! { "even": n % 2 == 0 })).await.unwrap();
+    let client = mongo.client.clone();
+    let database = mongo.db_name("test_db");
+
+    let totals = tokio::task::spawn_blocking(move || {
+        let manager = ConnectionManager::new();
+        [None, Some(doc! {}), Some(doc! { "even": true })].map(|filter| {
+            let options = FindDocumentsOptions {
+                filter,
+                sort: None,
+                projection: None,
+                skip: 2,
+                limit: 2,
+                max_time: Duration::from_secs(30),
+                cancellation: CancellationToken::new(),
+            };
+            let (documents, total) =
+                manager.find_documents(&client, &database, "totals", options).unwrap();
+            (documents.len(), total)
+        })
+    })
+    .await
+    .expect("Query task panicked");
+
+    assert_eq!(totals, [(2, Some(7)), (2, Some(7)), (2, Some(4))]);
+}
+
+/// A count that runs past the time limit costs the total, never the documents.
+#[tokio::test]
+async fn test_find_documents_returns_the_page_when_the_count_times_out() {
+    let mongo = MongoTestContainer::start().await;
+    let collection = mongo.collection::<Document>("test_db", "slow_count");
+    collection.insert_many((0..50).map(|n| doc! { "n": n })).await.unwrap();
+    let client = mongo.client.clone();
+    let database = mongo.db_name("test_db");
+
+    let page = |limit| {
+        let (client, database) = (client.clone(), database.clone());
+        let slow = doc! { "$where": "sleep(50) || true" };
+        async move {
+            tokio::task::spawn_blocking(move || {
+                ConnectionManager::new().find_documents(
+                    &client,
+                    &database,
+                    "slow_count",
+                    FindDocumentsOptions {
+                        filter: Some(slow),
+                        sort: None,
+                        projection: None,
+                        skip: 0,
+                        limit,
+                        max_time: Duration::from_millis(1_000),
+                        cancellation: CancellationToken::new(),
+                    },
+                )
+            })
+            .await
+            .expect("Query task panicked")
+        }
+    };
+
+    // Two documents take about 100 ms; counting all fifty takes about 2.5 s.
+    let (documents, total) = page(2).await.expect("the page must not wait for the count");
+    assert_eq!((documents.len(), total), (2, None));
+    // Reading the page itself past the limit is still an error.
+    assert!(page(50).await.is_err());
 }
 
 /// Test inserting and retrieving a single document.

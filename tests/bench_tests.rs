@@ -115,7 +115,7 @@ fn run(mongo: MongoTestContainer, handle: tokio::runtime::Handle) {
         page(Some(doc! { "status": "paid" }), Some(doc! { "created_at": -1 }), 0)
     });
 
-    // Where the first-page time goes: the page query counts exactly before it finds.
+    // What the page query avoids: an exact count of everything.
     let ms = median_ms(|| {
         let total = manager.count_documents(&client, &db, "orders", doc! {}).expect("count");
         assert_eq!(total, DOCS);
