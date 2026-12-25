@@ -1,12 +1,13 @@
 //! Document CRUD operations for MongoDB collections.
 
-use futures::TryStreamExt;
+use futures::future::BoxFuture;
+use futures::{FutureExt as _, TryStreamExt};
 use mongodb::Client;
 use mongodb::bson::{Document, doc};
 use mongodb::results::UpdateResult;
 
 use crate::connection::ConnectionManager;
-use crate::connection::types::FindDocumentsOptions;
+use crate::connection::types::{CancellationToken, FindDocumentsOptions};
 use crate::error::Result;
 
 pub struct AsyncFindOptions {
@@ -46,26 +47,59 @@ pub async fn count_documents_async(
     Ok(coll.count_documents(filter).max_time(max_time).await?)
 }
 
+/// How long a page that is ready waits for its total before it is shown without one.
+const COUNT_GRACE: std::time::Duration = std::time::Duration::from_millis(200);
+
+/// One page of a query.
+pub struct DocumentPage {
+    pub documents: Vec<Document>,
+    /// How many documents match, when that is known.
+    pub total: Option<u64>,
+    /// The count, when it outlasts the page. Dropping it stops it; `None` means it failed.
+    pub counting: Option<BoxFuture<'static, Option<u64>>>,
+}
+
+async fn cancelled(cancellation: &CancellationToken) {
+    while !cancellation.is_cancelled() {
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+}
+
+/// Reads a page and counts the matches side by side. Counting can take far longer than reading
+/// one page, or time out, so it never delays the documents or fails the query.
 pub async fn find_documents_page_async(
     client: &Client,
     database: &str,
     collection: &str,
     opts: FindDocumentsOptions,
-) -> Result<(Vec<Document>, u64)> {
+) -> Result<DocumentPage> {
     let FindDocumentsOptions { filter, sort, projection, skip, limit, max_time, cancellation } =
         opts;
     let filter = filter.unwrap_or_default();
     let coll = client.database(database).collection::<Document>(collection);
-    let cancelled = || async {
-        while !cancellation.is_cancelled() {
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        }
-    };
 
-    let total = tokio::select! {
-        _ = cancelled() => return Err(crate::error::Error::Cancelled("Query cancelled".to_string())),
-        result = coll.count_documents(filter.clone()).max_time(max_time) => result?,
-    };
+    // A set, because dropping it aborts the count: on an error below, or with `counting`.
+    let mut count = tokio::task::JoinSet::new();
+    count.spawn({
+        let (coll, filter, cancellation) = (coll.clone(), filter.clone(), cancellation.clone());
+        async move {
+            let total = async {
+                // An exact count of everything scans the whole collection; metadata is instant.
+                if filter.is_empty() {
+                    coll.estimated_document_count().max_time(max_time).await
+                } else {
+                    coll.count_documents(filter).max_time(max_time).await
+                }
+            };
+            tokio::select! {
+                _ = cancelled(&cancellation) => None,
+                result = total => result
+                    .inspect_err(|error| log::warn!("Couldn't count the documents: {error}"))
+                    .ok(),
+            }
+        }
+    });
+
     let options = mongodb::options::FindOptions::builder()
         .skip(skip)
         .limit(limit)
@@ -73,15 +107,28 @@ pub async fn find_documents_page_async(
         .projection(projection)
         .max_time(max_time)
         .build();
-    let cursor = tokio::select! {
-        _ = cancelled() => return Err(crate::error::Error::Cancelled("Query cancelled".to_string())),
-        result = coll.find(filter).with_options(options) => result?,
+    let documents: Vec<Document> = tokio::select! {
+        _ = cancelled(&cancellation) => {
+            return Err(crate::error::Error::Cancelled("Query cancelled".to_string()));
+        }
+        result = async { coll.find(filter).with_options(options).await?.try_collect().await } => {
+            result?
+        }
     };
-    let documents = tokio::select! {
-        _ = cancelled() => return Err(crate::error::Error::Cancelled("Query cancelled".to_string())),
-        result = cursor.try_collect() => result?,
+
+    let seen = if documents.is_empty() { 0 } else { skip + documents.len() as u64 };
+    // A page that isn't full is the last one, so it already says how many there are.
+    if (documents.len() as i64) < limit && (skip == 0 || seen > 0) {
+        return Ok(DocumentPage { documents, total: Some(seen), counting: None });
+    }
+    // Metadata can lag after an unclean shutdown; never report fewer than were just read.
+    let mut counting =
+        async move { count.join_next().await?.ok()?.map(|total| total.max(seen)) }.boxed();
+    let (total, counting) = match tokio::time::timeout(COUNT_GRACE, &mut counting).await {
+        Ok(total) => (total, None),
+        Err(_) => (None, Some(counting)),
     };
-    Ok((documents, total))
+    Ok(DocumentPage { documents, total, counting })
 }
 
 pub async fn replace_document_async(
@@ -150,15 +197,23 @@ pub async fn update_document_if_unchanged_async(
 }
 
 impl ConnectionManager {
-    /// Find documents in a collection with pagination (runs in Tokio runtime)
+    /// Find documents in a collection with pagination, and wait for their total (runs in Tokio
+    /// runtime)
     pub fn find_documents(
         &self,
         client: &Client,
         database: &str,
         collection: &str,
         opts: FindDocumentsOptions,
-    ) -> Result<(Vec<Document>, u64)> {
-        self.runtime.block_on(find_documents_page_async(client, database, collection, opts))
+    ) -> Result<(Vec<Document>, Option<u64>)> {
+        self.runtime.block_on(async {
+            let page = find_documents_page_async(client, database, collection, opts).await?;
+            let total = match page.counting {
+                Some(counting) => counting.await,
+                None => page.total,
+            };
+            Ok((page.documents, total))
+        })
     }
 
     /// Count documents matching an exact filter (runs in Tokio runtime).

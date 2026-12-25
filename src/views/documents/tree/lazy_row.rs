@@ -4,6 +4,9 @@
 //! only for visible rows, avoiding the overhead of pre-computing
 //! metadata for all 20,000+ nodes.
 
+use std::sync::Arc;
+
+use gpui_kit::component::menu::ContextMenuExt as _;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _};
 use gpui_kit::*;
 use mongodb::bson::Bson;
@@ -19,6 +22,7 @@ use crate::views::documents::table::cell_renderer::value_details_tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 
 use super::lazy_tree::VisibleRow;
+use super::tree_menus::build_result_menu;
 
 /// Metadata computed on-demand for a single row.
 pub struct LazyRowMeta {
@@ -120,7 +124,7 @@ fn bson_value_color(value: &Bson, cx: &App) -> Hsla {
 pub fn render_lazy_readonly_row(
     row: &VisibleRow,
     meta: &LazyRowMeta,
-    _selected: bool,
+    documents: Arc<Vec<SessionDocument>>,
     view_entity: Entity<CollectionView>,
     // Where a followed id starts from. Passed in, not read off `view_entity`: rows are built
     // while the view is being updated, and reading it then panics.
@@ -224,6 +228,13 @@ pub fn render_lazy_readonly_row(
                 .text_ellipsis()
                 .child(type_label),
         )
+        .context_menu({
+            let doc_index = row.doc_index;
+            let path = row.path.clone();
+            move |menu, window, cx| {
+                build_result_menu(menu, &documents, doc_index, &path, &key_label, window, cx)
+            }
+        })
         .into_any_element()
 }
 

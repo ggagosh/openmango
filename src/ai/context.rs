@@ -275,7 +275,9 @@ pub fn build_ai_context(
         if !data.projection_raw.is_empty() {
             let _ = write!(query_buf, "\nProjection: {}", data.projection_raw);
         }
-        let _ = write!(query_buf, "\nMatched: {} documents", data.total);
+        if let Some(total) = data.total {
+            let _ = write!(query_buf, "\nMatched: {total} documents");
+        }
         w.section("## Active Query", &query_buf);
     }
 

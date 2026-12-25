@@ -104,7 +104,7 @@ fn escape_closes_the_json_editor_only_when_saved(cx: &mut TestAppContext) {
         let key = DocumentKey::from_document(&document, 0);
         data.index_by_key.insert(key.clone(), 0);
         data.items = vec![SessionDocument { key, doc: document }];
-        data.total = 1;
+        data.total = Some(1);
         data.loaded = true;
         state.set_view_mode(session, DocumentViewMode::Table);
         state.set_view_mode(session, DocumentViewMode::Json);

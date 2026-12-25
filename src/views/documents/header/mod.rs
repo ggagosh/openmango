@@ -51,7 +51,7 @@ impl CollectionView {
         &self,
         collection_name: &str,
         db_name: &str,
-        total: u64,
+        total: Option<u64>,
         session_key: Option<SessionKey>,
         selected_doc: Option<DocumentKey>,
         selected_count: usize,
@@ -309,7 +309,7 @@ fn render_kind_badges(
 /// Render the title row with collection name, doc count, breadcrumb, and actions.
 fn render_title_row(
     collection_name: &str,
-    total: u64,
+    total: Option<u64>,
     breadcrumb: &str,
     kind: Option<KindBadges>,
     relations: Option<AnyElement>,
@@ -362,12 +362,12 @@ fn render_title_row(
                                 .debug_selector(|| "collection-title".into())
                                 .child(collection_name.to_string()),
                         )
-                        .child(
+                        .children(total.map(|total| {
                             div()
                                 .text_sm()
                                 .text_color(cx.theme().muted_foreground)
-                                .child(format!("({} docs)", format_number(total))),
-                        )
+                                .child(format!("({} docs)", format_number(total)))
+                        }))
                         .children(kind.map(|kind| kind.element))
                         .children(relations),
                 )
@@ -407,7 +407,7 @@ mod tests {
             let chip = div().child("2 relations").into_any_element();
             div().w(px(self.0)).child(render_title_row(
                 "auditlogs",
-                3229,
+                Some(3229),
                 "Local / au_new / auditlogs",
                 None,
                 Some(chip),

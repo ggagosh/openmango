@@ -58,7 +58,8 @@ impl AppCommands {
                                         .enumerate()
                                         .map(|(idx, item)| (item.key.clone(), idx))
                                         .collect();
-                                    session.data.total = session.data.total.saturating_sub(1);
+                                    session.data.total =
+                                        session.data.total.map(|total| total.saturating_sub(1));
                                 }
                                 session.view.drafts.remove(&doc_key);
                                 session.view.draft_baselines.remove(&doc_key);

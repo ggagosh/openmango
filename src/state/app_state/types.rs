@@ -1203,7 +1203,11 @@ pub struct SessionData {
     pub index_by_key: HashMap<DocumentKey, usize>,
     pub page: u64,
     pub per_page: i64,
-    pub total: u64,
+    /// How many documents match. `None` until that is known: a count can outlast the page it
+    /// belongs to, or time out.
+    pub total: Option<u64>,
+    /// The filter `total` was counted for.
+    pub total_filter: Option<Document>,
     pub is_loading: bool,
     pub loaded: bool,
     pub request_id: u64,
@@ -1253,7 +1257,8 @@ impl Default for SessionData {
             index_by_key: HashMap::new(),
             page: 0,
             per_page: 50,
-            total: 0,
+            total: None,
+            total_filter: None,
             is_loading: false,
             loaded: false,
             request_id: 0,
@@ -1345,7 +1350,7 @@ pub struct SessionState {
 #[derive(Debug, Clone)]
 pub struct SessionSnapshot {
     pub document_count: usize,
-    pub total: u64,
+    pub total: Option<u64>,
     pub page: u64,
     pub per_page: i64,
     pub is_loading: bool,

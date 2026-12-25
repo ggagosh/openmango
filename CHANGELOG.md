@@ -12,6 +12,7 @@ Each release opens with `### Highlights`: at most five `- **Title.** One sentenc
 - Double-click a table cell to edit it. Text, numbers, ids and dates edit in the cell, with a calendar and hour, minute and second boxes for dates; booleans flip; nested values and multi-line text open the Edit value / type dialog. Tab and Shift+Tab move to the next or previous cell, and changed cells are tinted until saved
 - Confirming a write to a Production connection shows the fields it changes, old next to new, and the statement it runs, folded and shortened for large documents, with Copy all for the exact text
 - Go to (#) in the command palette steps into a connection, then a database: press Tab or → on one and it becomes a tag in the search field, and the list shows what is inside it. Backspace on an empty search or Escape steps back out and restores what you had typed; clicking a tag goes back to before it. The footer shows the keys for the highlighted row
+- Right-click a field in Forge results or in the aggregation tree to copy its value, key, path or JSON, or a document to copy its JSON or ID
 
 ### Changed
 - The command palette colors the letters of each result that match what you typed
@@ -20,6 +21,7 @@ Each release opens with `### Highlights`: at most five `- **Title.** One sentenc
 - The hover card on document and array cells is laid out like the JSON view instead of one long line
 
 ### Fixed
+- Opening a collection with tens of millions of documents no longer times out. Documents appear as soon as they are read, without waiting for the total; when counting a filter's matches takes too long, the page shows without one and Previous and Next still work
 - The table view no longer shows columns from the previously opened collection
 - The Stage change button in the Edit value / type dialog no longer clips
 

@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::{Icon, IconName};
 use gpui_kit::*;
@@ -18,7 +20,9 @@ use crate::keyboard::{
 use crate::state::relations::lookup::Intent;
 use crate::state::relations::path_from_segments;
 use crate::state::relations::resolve::{Reference, references_in};
-use crate::state::{AppCommands, AppState, DocumentViewMode, SessionKey, StatusMessage};
+use crate::state::{
+    AppCommands, AppState, DocumentViewMode, SessionDocument, SessionKey, StatusMessage,
+};
 use crate::views::documents::dialogs::property_dialog::PropertyActionDialog;
 use crate::views::documents::export::CopyFormat;
 use crate::views::documents::node_meta::NodeMeta;
@@ -342,83 +346,9 @@ pub(super) fn build_property_menu(
 
     // ── Copy group ───────────────────────────────────────────────
     menu = menu.separator();
-    menu = menu.item(
-        PopupMenuItem::new("Copy value")
-            .icon(Icon::new(IconName::Copy))
-            .action(Box::new(CopyValue))
-            .on_click({
-                let state = state.clone();
-                let session_key = session_key.clone();
-                let doc_key = doc_key.clone();
-                let path = path.clone();
-                move |_, _window, cx| {
-                    if let Some(doc) = resolve_document(&state, &session_key, &doc_key, cx)
-                        && let Some(value) = get_bson_at_path(&doc, &path)
-                    {
-                        let text = format_bson_for_clipboard(value);
-                        cx.write_to_clipboard(ClipboardItem::new_string(text));
-                    }
-                }
-            }),
-    );
-    // A date or binary value has other readings worth copying. "Copy value" above stays the
-    // raw one; each of these is named for exactly what it puts on the clipboard.
-    let copy_forms = resolve_document(&state, &session_key, &doc_key, cx)
-        .and_then(|doc| get_bson_at_path(&doc, &path).map(bson_copy_forms))
-        .unwrap_or_default();
-    if !copy_forms.is_empty() {
-        let submenu = PopupMenu::build(window, cx, move |mut menu, _window, _cx| {
-            for (label, text) in copy_forms.clone() {
-                menu = menu.item(PopupMenuItem::new(label).on_click(move |_, _window, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
-                }));
-            }
-            menu
-        });
-        menu = menu
-            .item(PopupMenuItem::submenu("Copy value as", submenu).icon(Icon::new(IconName::Copy)));
-    }
-    menu = menu.item(
-        PopupMenuItem::new("Copy key")
-            .icon(Icon::new(IconName::Copy))
-            .action(Box::new(CopyKey))
-            .on_click({
-                let key_label = key_label.clone();
-                move |_, _window, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(key_label.clone()));
-                }
-            }),
-    );
-    menu = menu.item(
-        PopupMenuItem::new("Copy field path").icon(Icon::new(IconName::Copy)).on_click({
-            let path = path.clone();
-            move |_, _window, cx| {
-                let dot_path = path_to_dot_notation(&path);
-                cx.write_to_clipboard(ClipboardItem::new_string(dot_path));
-            }
-        }),
-    );
-    menu = menu.item(
-        PopupMenuItem::new("Copy field and value as JSON")
-            .icon(Icon::new(crate::assets::AppIcon::Braces))
-            .on_click({
-                let state = state.clone();
-                let session_key = session_key.clone();
-                let doc_key = doc_key.clone();
-                let path = path.clone();
-                let key_label = key_label.clone();
-                move |_, _window, cx| {
-                    if let Some(doc) = resolve_document(&state, &session_key, &doc_key, cx)
-                        && let Some(value) = get_bson_at_path(&doc, &path)
-                    {
-                        let mut field = Document::new();
-                        field.insert(key_label.clone(), value.clone());
-                        let text = document_to_json_string(&field);
-                        cx.write_to_clipboard(ClipboardItem::new_string(text));
-                    }
-                }
-            }),
-    );
+    let value = resolve_document(&state, &session_key, &doc_key, cx)
+        .and_then(|doc| get_bson_at_path(&doc, &path).cloned());
+    menu = add_copy_items(menu, key_label, &path, value, window, cx);
 
     // ── Filter group ──────────────────────────────────────────────
     let has_value = meta.value.is_some();
@@ -653,6 +583,112 @@ pub(crate) fn paste_documents_from_clipboard(
             AppCommands::insert_documents(state_for_write, session_key, docs, cx);
         },
     );
+}
+
+/// What a row of Forge or aggregation results can copy: the whole document on its root row, the field anywhere else.
+pub fn build_result_menu(
+    menu: PopupMenu,
+    documents: &Arc<Vec<SessionDocument>>,
+    doc_index: usize,
+    path: &[PathSegment],
+    key_label: &str,
+    window: &mut Window,
+    cx: &mut App,
+) -> PopupMenu {
+    let Some(document) = documents.get(doc_index).map(|item| &item.doc) else {
+        return menu;
+    };
+    if !path.is_empty() {
+        let value = get_bson_at_path(document, path).cloned();
+        return add_copy_items(menu, key_label.to_string(), path, value, window, cx);
+    }
+    let id = document.get("_id").map(format_bson_for_clipboard);
+    let documents = documents.clone();
+    menu.item(PopupMenuItem::new("Copy Document JSON").icon(Icon::new(IconName::Copy)).on_click(
+        move |_, _window, cx| {
+            let text = document_to_json_string(&documents[doc_index].doc);
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        },
+    ))
+    .item(
+        PopupMenuItem::new("Copy ID")
+            .icon(Icon::new(IconName::Copy))
+            .disabled(id.is_none())
+            .on_click(move |_, _window, cx| {
+                if let Some(id) = &id {
+                    cx.write_to_clipboard(ClipboardItem::new_string(id.clone()));
+                }
+            }),
+    )
+}
+
+/// The copy items of one field, shared by the documents tree and read-only results.
+fn add_copy_items(
+    mut menu: PopupMenu,
+    key_label: String,
+    path: &[PathSegment],
+    value: Option<Bson>,
+    window: &mut Window,
+    cx: &mut App,
+) -> PopupMenu {
+    // A date or binary value has other readings worth copying. "Copy value" stays the raw one;
+    // each of these is named for exactly what it puts on the clipboard.
+    let copy_forms = value.as_ref().map(bson_copy_forms).unwrap_or_default();
+    menu = menu.item(
+        PopupMenuItem::new("Copy value")
+            .icon(Icon::new(IconName::Copy))
+            .action(Box::new(CopyValue))
+            .on_click({
+                let value = value.clone();
+                move |_, _window, cx| {
+                    if let Some(value) = &value {
+                        let text = format_bson_for_clipboard(value);
+                        cx.write_to_clipboard(ClipboardItem::new_string(text));
+                    }
+                }
+            }),
+    );
+    if !copy_forms.is_empty() {
+        let submenu = PopupMenu::build(window, cx, move |mut menu, _window, _cx| {
+            for (label, text) in copy_forms.clone() {
+                menu = menu.item(PopupMenuItem::new(label).on_click(move |_, _window, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                }));
+            }
+            menu
+        });
+        menu = menu
+            .item(PopupMenuItem::submenu("Copy value as", submenu).icon(Icon::new(IconName::Copy)));
+    }
+    let dot_path = path_to_dot_notation(path);
+    menu.item(
+        PopupMenuItem::new("Copy key")
+            .icon(Icon::new(IconName::Copy))
+            .action(Box::new(CopyKey))
+            .on_click({
+                let key_label = key_label.clone();
+                move |_, _window, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(key_label.clone()));
+                }
+            }),
+    )
+    .item(PopupMenuItem::new("Copy field path").icon(Icon::new(IconName::Copy)).on_click(
+        move |_, _window, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string(dot_path.clone()));
+        },
+    ))
+    .item(
+        PopupMenuItem::new("Copy field and value as JSON")
+            .icon(Icon::new(crate::assets::AppIcon::Braces))
+            .on_click(move |_, _window, cx| {
+                if let Some(value) = &value {
+                    let mut field = Document::new();
+                    field.insert(key_label.clone(), value.clone());
+                    let text = document_to_json_string(&field);
+                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                }
+            }),
+    )
 }
 
 fn path_to_dot_notation(path: &[PathSegment]) -> String {

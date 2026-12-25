@@ -194,7 +194,7 @@ impl Render for CollectionView {
         } else {
             (
                 0,
-                0,
+                None,
                 0,
                 50,
                 false,
@@ -265,10 +265,9 @@ impl Render for CollectionView {
         let sort_valid = !self.sort_error;
         let projection_valid = !self.projection_error;
         let per_page_u64 = per_page.max(1) as u64;
-        let total_pages = total.div_ceil(per_page_u64).max(1);
-        let display_page = page.min(total_pages.saturating_sub(1));
-        let range_start = if total == 0 { 0 } else { display_page * per_page_u64 + 1 };
-        let range_end = if total == 0 { 0 } else { ((display_page + 1) * per_page_u64).min(total) };
+        let total_pages = total.map(|total| total.div_ceil(per_page_u64).max(1));
+        let (display_page, range_start, range_end) =
+            super::pagination::page_range(total, page, per_page_u64, document_count);
 
         if self.filter_state.is_none() {
             let filter_state = cx.new(|cx| new_query_editor(window, cx, "Filter documents…"));

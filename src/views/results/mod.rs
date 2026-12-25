@@ -1,3 +1,5 @@
+#[cfg(test)]
+mod copy_menu_tests;
 mod search;
 mod tree;
 mod types;
@@ -88,7 +90,13 @@ pub fn render_results_view<T: 'static>(
                             .map(|ix| {
                                 let row = &visible_rows[ix];
                                 let meta = compute_row_meta(row, &documents, cx);
-                                tree::render_result_row(row, &meta, on_toggle_node.clone(), cx)
+                                tree::render_result_row(
+                                    row,
+                                    &meta,
+                                    documents.clone(),
+                                    on_toggle_node.clone(),
+                                    cx,
+                                )
                             })
                             .collect()
                     }

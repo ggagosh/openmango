@@ -276,9 +276,15 @@ impl AppState {
     }
 }
 
-/// "Loaded 50 of 1,234 documents in 42 ms": the page, the query's matches, and the round trip.
-fn documents_loaded_message(shown: usize, total: u64, elapsed: std::time::Duration) -> String {
+/// "Loaded 50 of 1,234 documents in 42 ms": the page, the query's matches when they are known,
+/// and the round trip.
+fn documents_loaded_message(
+    shown: usize,
+    total: Option<u64>,
+    elapsed: std::time::Duration,
+) -> String {
     use crate::helpers::format_number;
+    let total = total.unwrap_or(shown as u64);
     let noun = if total == 1 { "document" } else { "documents" };
     let count = if shown as u64 == total {
         format!("{} {noun}", format_number(total))
@@ -298,10 +304,11 @@ mod tests {
     fn documents_loaded_message_names_page_matches_and_time() {
         let ms = Duration::from_millis;
         assert_eq!(
-            documents_loaded_message(50, 1234, ms(42)),
+            documents_loaded_message(50, Some(1234), ms(42)),
             "Loaded 50 of 1,234 documents in 42 ms"
         );
-        assert_eq!(documents_loaded_message(1, 1, ms(1500)), "Loaded 1 document in 1,500 ms");
-        assert_eq!(documents_loaded_message(0, 0, ms(3)), "Loaded 0 documents in 3 ms");
+        assert_eq!(documents_loaded_message(1, Some(1), ms(1500)), "Loaded 1 document in 1,500 ms");
+        assert_eq!(documents_loaded_message(0, Some(0), ms(3)), "Loaded 0 documents in 3 ms");
+        assert_eq!(documents_loaded_message(50, None, ms(9)), "Loaded 50 documents in 9 ms");
     }
 }
