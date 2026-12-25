@@ -632,7 +632,7 @@ fn render_results_tree(
                                         render_lazy_readonly_row(
                                             row,
                                             &meta,
-                                            false,
+                                            documents.clone(),
                                             view_entity.clone(),
                                             link_base.as_ref(),
                                             cx,

@@ -1,14 +1,20 @@
+use std::sync::Arc;
+
 use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::menu::ContextMenuExt as _;
 use gpui_kit::component::{Icon, IconName, Sizable};
 use gpui_kit::*;
 
+use crate::state::SessionDocument;
 use crate::theme::{colors, spacing};
 use crate::views::documents::tree::lazy_tree::VisibleRow;
+use crate::views::documents::tree::tree_menus::build_result_menu;
 use crate::views::results::types::ToggleNodeCallback;
 
 pub fn render_result_row(
     row: &VisibleRow,
     meta: &crate::views::documents::tree::lazy_row::LazyRowMeta,
+    documents: Arc<Vec<SessionDocument>>,
     on_toggle_node: ToggleNodeCallback,
     cx: &App,
 ) -> AnyElement {
@@ -51,6 +57,10 @@ pub fn render_result_row(
         // Keyed by node, not position: expanding a folder inserts rows, and hover must not jump
         // to whichever row slides into this slot. The chevron inside is scoped by this id.
         .id((ElementId::from("result-row"), node_id.clone()))
+        .debug_selector({
+            let node_id = node_id.clone();
+            move || format!("result-row-{node_id}")
+        })
         .flex()
         .items_center()
         .w_full()
@@ -77,6 +87,13 @@ pub fn render_result_row(
                 .text_ellipsis()
                 .child(type_label),
         )
+        .context_menu({
+            let doc_index = row.doc_index;
+            let path = row.path.clone();
+            move |menu, window, cx| {
+                build_result_menu(menu, &documents, doc_index, &path, &key_label, window, cx)
+            }
+        })
         .into_any_element()
 }
 
